@@ -1,0 +1,42 @@
+<!doctype html><html lang="en"><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1"><title>SkillAtlas · Catalog</title>
+<style>
+*{box-sizing:border-box}
+body{max-width:1140px;margin:auto;padding:5vh 4vw;font:16px/1.55 system-ui;color:#173752}
+header,section{display:flex;align-items:center;gap:18px;flex-wrap:wrap}
+header{justify-content:space-between;border-bottom:3px solid}
+h1{font-size:30px;letter-spacing:-.045em;margin:0 0 .4em}
+section{padding:20px 0}input[type=search]{flex:1;min-width:180px;padding:10px 14px;border:1px solid #a3b7c5;border-radius:4px;font:inherit}
+article{display:grid;grid-template-columns:28% 1fr 18%;gap:24px;overflow-wrap:anywhere;border-top:1px solid #cad6df;padding:22px 12px}
+article:last-child{border-bottom:1px solid #cad6df}
+article:hover{background:#f3f9ff}article[hidden]{display:none}
+article[data-warning="1"]{box-shadow:inset 4px 0 #d5691c;background:#fffbf5}.errors{color:#94360c}
+h2{font:650 18px/1.4 ui-monospace,monospace;color:#195f60}h2,p,ul{margin:0}
+ul:not(:empty){padding:10px 0 0 1.2em}small,summary,output{font:14px/1.55 ui-monospace,monospace;color:#416482}
+summary{cursor:pointer}input{accent-color:#276882}main>p{padding:30px 0}
+@media(max-width:670px){article{grid-template-columns:1fr;gap:8px;padding:18px 10px}article:has(details) div:last-child{margin-top:3px}article div:last-child:has(small){display:none}}
+</style><header><h1>SkillAtlas</h1><output aria-live="polite"></output></header>
+<section><input type="search" placeholder="Search names, text and files" aria-label="Search skills">
+<label><input type="checkbox"> Only with findings</label></section><main><p hidden>No skills match this view.</p><article data-warning="0">
+<div><h2>color-card</h2><small>color-card/SKILL.md</small></div>
+<div><p>为展览配色，选出纸张、背景和印刷文字三种颜色。</p><ul class="errors"></ul></div>
+<div><small>—</small></div></article><article data-warning="0">
+<div><h2>release-lines</h2><small>release-lines/SKILL.md</small></div>
+<div><p>Draft three lines of release notes from a list of changes.</p><ul class="errors"></ul></div>
+<div><small>—</small></div></article><article data-warning="0">
+<div><h2>sky-log</h2><small>sky-log/SKILL.md</small></div>
+<div><p>Turn a walk into a field note with weather, location and two details worth sketching.</p><ul class="errors"></ul></div>
+<div><details><summary>Files (1)</summary><ul><li>references/card.md</li></ul></details></div></article></main>
+<script>
+const cards=[...document.querySelectorAll('article')], [search, only]=document.querySelectorAll('input');
+function update(){
+ let shown=0;
+ for(const card of cards){
+   card.hidden=(only.checked && card.dataset.warning==='0') || !card.textContent.toLowerCase().includes(search.value.toLowerCase().trim());
+   if(!card.hidden) shown++;
+ }
+ document.querySelector('main>p').hidden=shown>0;
+ document.querySelector('output').textContent=shown+' / '+cards.length+' skills';
+}
+document.addEventListener('input',update);update();
+</script></html>
