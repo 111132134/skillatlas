@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Inventory local SKILL.md packages without importing or running them."""
 import argparse
-from collections import defaultdict
+from collections import Counter, defaultdict
+from hashlib import blake2s
 from dataclasses import asdict, dataclass, field
 from html import escape
 import json
@@ -121,7 +122,7 @@ def local_links(lines, start):
             yield i, unquote(parsed.path)
 
 
-def inspect(path, root):
+def inspect(path, root, bodies=None):
     skill = Skill(path.relative_to(root).as_posix())
     try:
         with path.open('rb') as f:
@@ -134,6 +135,8 @@ def inspect(path, root):
         skill.findings.append(Finding('read', 1, type(exc).__name__))
         return skill
     start = metadata(lines, skill, path.resolve().parent.name)
+    if bodies is not None:
+        bodies[skill.path] = blake2s('\n'.join(lines[start:]).encode()).digest()
     if not any(line.strip() for line in lines[start:]):
         skill.findings.append(Finding('empty-body', start + 1, 'Add instructions below the header'))
     for number, ref in local_links(lines, start):
@@ -160,7 +163,7 @@ def inspect(path, root):
     return skill
 
 
-def scan(root):
+def scan(root, bodies=None):
     if not root.is_dir() or root.is_symlink():
         raise ValueError('Provide a directory, not a symbolic link')
     def fail(error):
@@ -174,7 +177,7 @@ def scan(root):
             path = parent / 'SKILL.md'
             if path.is_symlink() or not path.is_file():
                 raise ValueError(f'Not a regular file: {path.relative_to(root)}')
-            item = inspect(path, root)
+            item = inspect(path, root, bodies)
             skills.append(item)
             if item.name:
                 index[item.name.casefold()].append(item)
@@ -184,6 +187,106 @@ def scan(root):
                 others = [s.path for s in group if s is not item]
                 item.findings.append(Finding('duplicate', 1, ', '.join(others)))
     return skills
+
+
+@dataclass
+class Change:
+    status: str
+    current: Skill
+    previous_path: str = ''
+    fields: list[str] = field(default_factory=list)
+    introduced: list[Finding] = field(default_factory=list)
+    resolved: list[Finding] = field(default_factory=list)
+
+
+def remaining(findings, subtract):
+    """Match repetitions by type and target, ignoring ordinary line shifts."""
+    counts = Counter((f.code, f.detail) for f in subtract)
+    for finding in findings:
+        key = (finding.code, finding.detail)
+        if counts[key]:
+            counts[key] -= 1
+        else:
+            yield finding
+
+
+def changes(before, after, old_body, new_body):
+    lookup = {item.path: item for item in before}
+    old_names = defaultdict(list)
+    for item in before:
+        old_names[item.name].append(item)
+    current_names = Counter(item.name for item in after)
+    paths = {item.path for item in after}
+    matched = set()
+    output = []
+    for item in after:
+        prev = lookup.get(item.path)
+        if (not prev and item.name and current_names[item.name] == 1 and
+                len(old_names[item.name]) == 1 and old_names[item.name][0].path not in paths):
+            prev = old_names[item.name][0]
+        if not prev:
+            output.append(Change('added', item, introduced=item.findings))
+            continue
+        matched.add(prev.path)
+        moved = item.path != prev.path
+        fields = [key for key in ('name', 'description', 'links')
+                  if getattr(item, key) != getattr(prev, key)]
+        if item.path in new_body and prev.path in old_body and new_body[item.path] != old_body[prev.path]:
+            fields.append('instructions')
+        added = list(remaining(item.findings, prev.findings))
+        closed = list(remaining(prev.findings, item.findings))
+        if added or closed:
+            fields.append('findings')
+        status = 'moved' if moved else 'changed' if fields else 'unchanged'
+        output.append(Change(status, item, prev.path, fields, added, closed))
+    for prev in before:
+        if prev.path not in matched:
+            output.append(Change('removed', prev, prev.path))
+    return output
+
+
+def change_label(change):
+    label = change.status.capitalize()
+    if change.fields:
+        label += ' · ' + ', '.join(change.fields)
+    if change.status == 'moved':
+        label += ' · from ' + change.previous_path
+    return label
+
+
+def compare_report(records):
+    cards = []
+    for change in records:
+        item = change.current
+        issues = ''
+        for label, group in [('New', change.introduced), ('Resolved', change.resolved)]:
+            for f in group:
+                issues += f'<li><b>{label}</b> L{f.line} · {escape(f.code)} / {escape(f.detail)}</li>'
+        cards.append(f'''<article data-warning="{int(bool(change.introduced))}" data-kind="{change.status}">
+<div><h2>{escape(item.name or 'Unnamed skill')}</h2><small>{escape(item.path)}</small></div>
+<div><p>{escape(change_label(change))}</p><ul class="errors">{issues}</ul></div>
+<div><small>{len(change.introduced)} new<br>{len(change.resolved)} resolved</small></div></article>''')
+    return page(cards, 'Changes', 'Only new findings', is_diff=True)
+
+
+def show_changes(records, fmt):
+    if fmt == 'json':
+        rows = []
+        for change in records:
+            row = asdict(change)
+            if change.status == 'removed':
+                row['previous'] = row.pop('current')
+            rows.append(row)
+        print(json.dumps(rows, ensure_ascii=False, indent=2))
+    elif fmt == 'html':
+        print(compare_report(records), end='')
+    else:
+        for change in records:
+            print(f'{change.current.path}  {change_label(change)}')
+            for label, items in [('+', change.introduced), ('-', change.resolved)]:
+                for f in items:
+                    print(f'  {label} L{f.line} {f.code}: {f.detail}')
+        print(f'{len(records)} entries shown · {sum(len(c.introduced) for c in records)} new findings shown')
 
 
 def html_report(skills):
@@ -196,8 +299,15 @@ def html_report(skills):
 <div><h2>{escape(skill.name or 'Unnamed skill')}</h2><small>{escape(skill.path)}</small></div>
 <div><p>{escape(skill.description)}</p><ul class="errors">{issues}</ul></div>
 <div>{refs}</div></article>''')
+    return page(cards, 'Catalog', 'Only with findings')
+
+
+def page(cards, title, label, is_diff=False):
+    filters = ''
+    if is_diff:
+        filters = '''<label><input id="edits" type="checkbox"> Hide unchanged</label>'''
     return '''<!doctype html><html lang="en"><meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1"><title>SkillAtlas · Catalog</title>
+<meta name="viewport" content="width=device-width, initial-scale=1"><title>SkillAtlas · ''' + title + '''</title>
 <style>
 *{box-sizing:border-box}
 body{max-width:1140px;margin:auto;padding:5vh 4vw;font:16px/1.55 system-ui;color:#173752}
@@ -207,24 +317,28 @@ h1{font-size:30px;letter-spacing:-.045em;margin:0 0 .4em}
 section{padding:20px 0}input[type=search]{flex:1;min-width:180px;padding:10px 14px;border:1px solid #a3b7c5;border-radius:4px;font:inherit}
 article{display:grid;grid-template-columns:28% 1fr 18%;gap:24px;overflow-wrap:anywhere;border-top:1px solid #cad6df;padding:22px 12px}
 article:last-child{border-bottom:1px solid #cad6df}
+article[data-kind="removed"] h2{text-decoration:line-through;color:#694e43}
+article[data-kind="added"]{box-shadow:inset 4px 0 #39826b}
+article[data-kind="moved"]{box-shadow:inset 4px 0 #447cb1}
+article[data-kind="changed"]{box-shadow:inset 4px 0 #c1a14a}
 article:hover{background:#f3f9ff}article[hidden]{display:none}
 article[data-warning="1"]{box-shadow:inset 4px 0 #d5691c;background:#fffbf5}.errors{color:#94360c}
 h2{font:650 18px/1.4 ui-monospace,monospace;color:#195f60}h2,p,ul{margin:0}
 ul:not(:empty){padding:10px 0 0 1.2em}small,summary,output{font:14px/1.55 ui-monospace,monospace;color:#416482}
 summary{cursor:pointer}input{accent-color:#276882}main>p{padding:30px 0}
 @media(max-width:670px){article{grid-template-columns:1fr;gap:8px;padding:18px 10px}article:has(details) div:last-child{margin-top:3px}article div:last-child:has(small){display:none}}
-</style><header><h1>SkillAtlas</h1><output aria-live="polite"></output></header>
+</style><header><h1>SkillAtlas''' + (' / Changes' if is_diff else '') + '''</h1><output aria-live="polite"></output></header>
 <section><input type="search" placeholder="Search names, text and files" aria-label="Search skills">
-<label><input type="checkbox"> Only with findings</label></section><main><p hidden>No skills match this view.</p>''' + ''.join(cards) + '''</main>
+<label><input type="checkbox"> ''' + label + '''</label>''' + filters + '''</section><main><p hidden>No skills match this view.</p>''' + ''.join(cards) + '''</main>
 <script>
-const cards=[...document.querySelectorAll('article')], [search, only]=document.querySelectorAll('input');
+const cards=[...document.querySelectorAll('article')], [search, only, edits]=document.querySelectorAll('input');
 function update(){
  let shown=0;
  for(const card of cards){
-   card.hidden=(only.checked && card.dataset.warning==='0') || !card.textContent.toLowerCase().includes(search.value.toLowerCase().trim());
+   card.hidden=(edits && edits.checked && card.dataset.kind==='unchanged') || (only.checked && card.dataset.warning==='0') || !card.textContent.toLowerCase().includes(search.value.toLowerCase().trim());
    if(!card.hidden) shown++;
  }
- document.querySelector('main>p').hidden=shown>0;\n document.querySelector('output').textContent=shown+' / '+cards.length+' skills';
+ document.querySelector('main>p').hidden=shown>0;\n document.querySelector('output').textContent=shown+' / '+cards.length+(''' + ("' entries'" if is_diff else "' skills'") + ''');
 }
 document.addEventListener('input',update);update();
 </script></html>
@@ -237,14 +351,31 @@ def main():
     p.add_argument('--format', choices=['text', 'json', 'html'], default='text')
     p.add_argument('--check', action='store_true', help='exit 1 for findings or empty inventory')
     p.add_argument('--find', default='', help='filter output after checking the whole directory')
+    p.add_argument('--against', type=Path, metavar='OLD', help='compare this directory with an earlier copy')
+    p.add_argument('--check-new', action='store_true', help='exit 1 for new findings or empty current inventory')
     args = p.parse_args()
+    if args.check_new and args.against is None:
+        p.error('--check-new requires --against')
     try:
-        all_skills = scan(args.root)
+        old_body, new_body = {}, {}
+        all_skills = scan(args.root, new_body if args.against is not None else None)
+        if args.against is not None:
+            previous = scan(args.against, old_body)
+            records = changes(previous, all_skills, old_body, new_body)
     except (OSError, ValueError) as exc:
         p.error(str(exc))
     skills = [s for s in all_skills if args.find.casefold() in
               f'{s.path} {s.name} {s.description}'.casefold()]
-    if args.format == 'json':
+    if args.against is not None:
+        keep = set(item.path for item in skills)
+        query = args.find.casefold()
+        visible = [r for r in records if r.current.path in keep or
+                   query in r.previous_path.casefold() or
+                   (r.status == 'removed' and query in f'{r.current.name} {r.current.description}'.casefold())]
+        show_changes(visible, args.format)
+        if args.check_new and (not all_skills or any(c.introduced for c in records)):
+            return 1
+    elif args.format == 'json':
         print(json.dumps([asdict(s) for s in skills], ensure_ascii=False, indent=2))
     elif args.format == 'html':
         print(html_report(skills), end='')

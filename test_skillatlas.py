@@ -1,4 +1,5 @@
 from pathlib import Path
+import json
 import subprocess
 import sys
 import tempfile
@@ -66,6 +67,70 @@ class SkillTests(unittest.TestCase):
         self.add('card', name='A--B', desc='', body='')
         codes = {f.code for f in s.scan(self.root)[0].findings}
         self.assertTrue({'name-format', 'folder', 'missing-description', 'empty-body'} <= codes)
+
+    def compare(self, *args):
+        cmd = [sys.executable, HERE/'skillatlas.py', self.root/'new',
+               '--against', self.root/'old', '--format', 'json', *args]
+        proc = subprocess.run(cmd, capture_output=True, text=True)
+        self.assertIn(proc.returncode, (0, 1), proc.stderr)
+        return proc.returncode, json.loads(proc.stdout)
+
+    def test_moved_and_modified_without_copying_body(self):
+        self.add('old/a/card', body='Keep the old private notes here.')
+        self.add('new/b/card', body='A different private note.')
+        status, rows = self.compare('--check-new')
+        self.assertEqual((status, len(rows)), (0, 1))
+        row = rows[0]
+        self.assertEqual(row['status'], 'moved')
+        self.assertEqual(row['previous_path'], 'a/card/SKILL.md')
+        self.assertEqual(row['current']['path'], 'b/card/SKILL.md')
+        self.assertEqual(row['fields'], ['instructions'])
+        self.assertNotIn('private', json.dumps(row))
+        self.assertEqual(len(self.compare('--find', 'a/card')[1]), 1)
+
+    def test_unchanged_debt_and_new_repeat(self):
+        self.add('old/card', body='[x](absent.md)')
+        path = self.add('new/card', body='Moved down.\n[x](absent.md)')
+        self.assertEqual(self.compare('--check-new')[0], 0)
+        self.assertEqual(self.compare('--check')[0], 1)
+        path.write_text(path.read_text() + '[x](absent.md)\n')
+        status, rows = self.compare('--check-new')
+        self.assertEqual(status, 1)
+        self.assertEqual([v['line'] for v in rows[0]['introduced']], [7])
+        self.assertEqual(rows[0]['resolved'], [])
+        self.assertEqual(self.compare('--check-new', '--find', 'other'), (1, []))
+
+    def test_added_removed_and_repaired(self):
+        self.add('old/card', body='[a](missing.md)')
+        self.add('new/card', body='[a](missing.md)').with_name('missing.md').write_text('OK')
+        self.add('old/apple', name='apple')
+        self.add('new/orange', name='orange')
+        code, rows = self.compare('--check-new')
+        self.assertEqual(code, 0)
+        by_kind = {r['status']:r for r in rows}
+        self.assertEqual(by_kind['removed']['previous']['name'], 'apple')
+        self.assertEqual(by_kind['added']['current']['name'], 'orange')
+        self.assertEqual(by_kind['changed']['fields'], ['findings'])
+        self.assertEqual(by_kind['changed']['resolved'][0]['code'], 'broken-link')
+
+    def test_ambiguous_names_never_guess_a_move(self):
+        for path in ('old/x/card', 'old/y/card', 'new/z/card'):
+            self.add(path)
+        _, rows = self.compare()
+        self.assertEqual(sorted(row['status'] for row in rows), ['added', 'removed', 'removed'])
+
+    def test_empty_inventory_and_missing_arguments(self):
+        self.add('old/card', name='card')
+        (self.root/'new').mkdir()
+        self.assertEqual(self.compare('--check-new')[0], 1)
+        proc = subprocess.run([sys.executable, HERE/'skillatlas.py', self.root, '--check-new'],
+                              capture_output=True)
+        self.assertEqual(proc.returncode, 2)
+
+    def test_identical_directory_does_not_report_an_edit(self):
+        for side in ('old', 'new'):
+            self.add(side+'/card', body='Same.')
+        self.assertEqual(self.compare()[1][0]['status'], 'unchanged')
 
     def test_exit_codes_and_filter(self):
         args = [sys.executable, HERE/'skillatlas.py', self.root, '--check', '--find', 'nothing']

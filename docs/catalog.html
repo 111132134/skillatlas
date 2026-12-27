@@ -9,6 +9,10 @@ h1{font-size:30px;letter-spacing:-.045em;margin:0 0 .4em}
 section{padding:20px 0}input[type=search]{flex:1;min-width:180px;padding:10px 14px;border:1px solid #a3b7c5;border-radius:4px;font:inherit}
 article{display:grid;grid-template-columns:28% 1fr 18%;gap:24px;overflow-wrap:anywhere;border-top:1px solid #cad6df;padding:22px 12px}
 article:last-child{border-bottom:1px solid #cad6df}
+article[data-kind="removed"] h2{text-decoration:line-through;color:#694e43}
+article[data-kind="added"]{box-shadow:inset 4px 0 #39826b}
+article[data-kind="moved"]{box-shadow:inset 4px 0 #447cb1}
+article[data-kind="changed"]{box-shadow:inset 4px 0 #c1a14a}
 article:hover{background:#f3f9ff}article[hidden]{display:none}
 article[data-warning="1"]{box-shadow:inset 4px 0 #d5691c;background:#fffbf5}.errors{color:#94360c}
 h2{font:650 18px/1.4 ui-monospace,monospace;color:#195f60}h2,p,ul{margin:0}
@@ -28,15 +32,15 @@ summary{cursor:pointer}input{accent-color:#276882}main>p{padding:30px 0}
 <div><p>Turn a walk into a field note with weather, location and two details worth sketching.</p><ul class="errors"></ul></div>
 <div><details><summary>Files (1)</summary><ul><li>references/card.md</li></ul></details></div></article></main>
 <script>
-const cards=[...document.querySelectorAll('article')], [search, only]=document.querySelectorAll('input');
+const cards=[...document.querySelectorAll('article')], [search, only, edits]=document.querySelectorAll('input');
 function update(){
  let shown=0;
  for(const card of cards){
-   card.hidden=(only.checked && card.dataset.warning==='0') || !card.textContent.toLowerCase().includes(search.value.toLowerCase().trim());
+   card.hidden=(edits && edits.checked && card.dataset.kind==='unchanged') || (only.checked && card.dataset.warning==='0') || !card.textContent.toLowerCase().includes(search.value.toLowerCase().trim());
    if(!card.hidden) shown++;
  }
  document.querySelector('main>p').hidden=shown>0;
- document.querySelector('output').textContent=shown+' / '+cards.length+' skills';
+ document.querySelector('output').textContent=shown+' / '+cards.length+(' skills');
 }
 document.addEventListener('input',update);update();
 </script></html>
